@@ -1,6 +1,7 @@
-//! The main window: a sidebar with the month and the calendars to show, and the week view.
+//! The main window: a sidebar with the month and the calendars to show, and the week/month views.
 
 use crate::editor::{self, Outcome, Request};
+use crate::month::{self, MonthView};
 use crate::runtime::run;
 use crate::theme::{self, Palette, Rgb};
 use crate::week::{Item, WeekView};
@@ -23,11 +24,39 @@ struct Parsed {
     component: Component,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewMode {
+    Week,
+    Month,
+}
+
+impl ViewMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Week => "week",
+            Self::Month => "month",
+        }
+    }
+
+    fn from_str(name: &str) -> Option<Self> {
+        match name {
+            "week" => Some(Self::Week),
+            "month" => Some(Self::Month),
+            _ => None,
+        }
+    }
+}
+
 pub struct Window {
     pub window: adw::ApplicationWindow,
     service: Arc<Service>,
     week: WeekView,
+    month_view: MonthView,
+    stack: gtk::Stack,
+    mode: Cell<ViewMode>,
     title: adw::WindowTitle,
+    previous_btn: gtk::Button,
+    next_btn: gtk::Button,
     month: gtk::Calendar,
     month_quiet: Cell<bool>,
     calendar_list: gtk::Box,
@@ -37,6 +66,7 @@ pub struct Window {
     spinner: adw::Spinner,
     parsed: RefCell<Vec<Parsed>>,
     calendars: RefCell<Vec<Calendar>>,
+    anchor: Cell<NaiveDate>,
     first: Cell<NaiveDate>,
     palette: RefCell<Palette>,
     problems: RefCell<Vec<Problem>>,
@@ -54,6 +84,15 @@ impl Window {
             .build();
         let palette = Palette::fallback(adw::StyleManager::default().is_dark());
         let week = WeekView::new(palette.clone(), service.local);
+        let month_view = MonthView::new(palette.clone());
+        let stack = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::None)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        stack.add_named(&week.root, Some("week"));
+        stack.add_named(&month_view.root, Some("month"));
+        stack.set_visible_child_name("week");
 
         // Sidebar: the month, then the calendars by account.
         let month = gtk::Calendar::builder().margin_start(12).margin_end(12).margin_top(6).build();
@@ -95,8 +134,28 @@ impl Window {
         navigation.append(&previous);
         navigation.append(&today);
         navigation.append(&next);
+        let week_toggle = gtk::ToggleButton::builder()
+            .label("Week")
+            .tooltip_text("Week View (W / 1)")
+            .action_name("win.view")
+            .action_target(&"week".to_variant())
+            .build();
+        week_toggle.update_property(&[gtk::accessible::Property::Label("Week view")]);
+        let month_toggle = gtk::ToggleButton::builder()
+            .label("Month")
+            .tooltip_text("Month View (M / 2)")
+            .action_name("win.view")
+            .action_target(&"month".to_variant())
+            .build();
+        month_toggle.update_property(&[gtk::accessible::Property::Label("Month view")]);
+        let view_switcher = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        view_switcher.add_css_class("linked");
+        view_switcher.update_property(&[gtk::accessible::Property::Label("Calendar view")]);
+        view_switcher.append(&week_toggle);
+        view_switcher.append(&month_toggle);
         header.pack_start(&toggle);
         header.pack_start(&navigation);
+        header.pack_start(&view_switcher);
         let add = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New Event (N)").action_name("win.new").build();
         let refresh = gtk::Button::builder().icon_name("view-refresh-symbolic").tooltip_text("Refresh (R)").action_name("win.refresh").build();
         let spinner = adw::Spinner::builder().visible(false).margin_start(8).margin_end(8).build();
@@ -105,7 +164,7 @@ impl Window {
         header.pack_end(&spinner);
         let banner = adw::Banner::builder().button_label("Details").build();
         let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(&week.root));
+        toasts.set_child(Some(&stack));
         let content = adw::ToolbarView::new();
         content.add_top_bar(&header);
         content.add_top_bar(&banner);
@@ -124,14 +183,22 @@ impl Window {
             adw::LengthUnit::Sp,
         ));
         narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        narrow.add_setter(&week_toggle, "label", Some(&"W".to_value()));
+        narrow.add_setter(&month_toggle, "label", Some(&"M".to_value()));
         window.add_breakpoint(narrow);
         window.set_content(Some(&split));
 
+        let now = Local::now().date_naive();
         let this = Rc::new(Self {
             window,
             service,
             week,
+            month_view,
+            stack,
+            mode: Cell::new(ViewMode::Week),
             title,
+            previous_btn: previous,
+            next_btn: next,
             month,
             month_quiet: Cell::new(false),
             calendar_list,
@@ -141,7 +208,8 @@ impl Window {
             spinner,
             parsed: RefCell::default(),
             calendars: RefCell::default(),
-            first: Cell::new(Local::now().date_naive()),
+            anchor: Cell::new(now),
+            first: Cell::new(now),
             palette: RefCell::new(palette),
             problems: RefCell::default(),
             refreshing: Cell::new(false),
@@ -153,25 +221,27 @@ impl Window {
         let palette = theme::follow(move |palette| {
             if let Some(this) = weak.upgrade() {
                 this.week.set_palette(palette.clone());
+                this.month_view.set_palette(palette.clone());
                 *this.palette.borrow_mut() = palette;
                 this.reload();
             }
         });
         this.week.set_palette(palette.clone());
+        this.month_view.set_palette(palette.clone());
         *this.palette.borrow_mut() = palette;
 
         this.week.scroll_to_hour(this.service.config.day_starts.unwrap_or(7).min(23));
-        this.go_to(Local::now().date_naive());
+        this.go_to(now);
         this.reload();
         for warning in warnings {
             this.toast(&warning);
         }
-        this.refresh_now(Local::now().date_naive());
+        this.refresh_now(now);
         // Pick up changes made elsewhere; calendars whose tag is unchanged aren't read again.
         let weak = Rc::downgrade(&this);
         glib::timeout_add_seconds_local(300, move || match weak.upgrade() {
             Some(this) => {
-                this.refresh_now(this.first.get());
+                this.refresh_now(this.anchor.get());
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -190,24 +260,58 @@ impl Window {
             });
             self.window.add_action(&action);
         };
-        action("previous", |this| this.go_to(this.first.get() - Duration::days(7)));
-        action("next", |this| this.go_to(this.first.get() + Duration::days(7)));
+        action("previous", |this| match this.mode.get() {
+            ViewMode::Week => this.go_to(this.anchor.get() - Duration::days(7)),
+            ViewMode::Month => this.go_to(month::shift_month(this.anchor.get(), -1)),
+        });
+        action("next", |this| match this.mode.get() {
+            ViewMode::Week => this.go_to(this.anchor.get() + Duration::days(7)),
+            ViewMode::Month => this.go_to(month::shift_month(this.anchor.get(), 1)),
+        });
         action("today", |this| this.go_to(Local::now().date_naive()));
         action("refresh", |this| {
             this.service.retry_discovery();
-            this.refresh_now(this.first.get());
+            this.refresh_now(this.anchor.get());
         });
         action("new", |this| {
             let now = Local::now().naive_local();
-            let day = if (this.first.get()..this.first.get() + Duration::days(7)).contains(&now.date()) {
-                now.date()
-            } else {
-                this.first.get()
+            let day = match this.mode.get() {
+                ViewMode::Week => {
+                    if (this.first.get()..this.first.get() + Duration::days(7)).contains(&now.date()) {
+                        now.date()
+                    } else {
+                        this.first.get()
+                    }
+                }
+                ViewMode::Month => {
+                    let anchor = this.anchor.get();
+                    if now.date().year() == anchor.year() && now.date().month() == anchor.month() {
+                        now.date()
+                    } else {
+                        NaiveDate::from_ymd_opt(anchor.year(), anchor.month(), 1).unwrap_or(anchor)
+                    }
+                }
             };
             let hour = if day == now.date() { (now.hour() + 1).min(23) } else { 9 };
             let start = day.and_time(NaiveTime::from_hms_opt(hour, 0, 0).unwrap_or(NaiveTime::MIN));
             this.create(start, start + Duration::hours(1), false);
         });
+
+        let view_action = gio::SimpleAction::new_stateful(
+            "view",
+            Some(glib::VariantTy::STRING),
+            &ViewMode::Week.as_str().to_variant(),
+        );
+        let weak = Rc::downgrade(this);
+        view_action.connect_change_state(move |action, value| {
+            let Some(name) = value.and_then(|v| v.str()) else { return };
+            let Some(mode) = ViewMode::from_str(name) else { return };
+            action.set_state(&mode.as_str().to_variant());
+            if let Some(this) = weak.upgrade() {
+                this.set_view(mode);
+            }
+        });
+        self.window.add_action(&view_action);
 
         // One-key shortcuts, as in Sealwax; they wait until no dialog or text field wants the key.
         let keys = gtk::EventControllerKey::new();
@@ -219,6 +323,17 @@ impl Window {
                 || modifiers.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
             {
                 return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::w | gdk::Key::W | gdk::Key::_1 => {
+                    let _ = WidgetExt::activate_action(&this.window, "win.view", Some(&"week".to_variant()));
+                    return glib::Propagation::Stop;
+                }
+                gdk::Key::m | gdk::Key::M | gdk::Key::_2 => {
+                    let _ = WidgetExt::activate_action(&this.window, "win.view", Some(&"month".to_variant()));
+                    return glib::Propagation::Stop;
+                }
+                _ => {}
             }
             let name = match key {
                 gdk::Key::Left | gdk::Key::h | gdk::Key::Page_Up | gdk::Key::k => "previous",
@@ -267,6 +382,18 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(this);
+        self.month_view.connect_open(move |item| {
+            if let Some(this) = weak.upgrade() {
+                this.open(item);
+            }
+        });
+        let weak = Rc::downgrade(this);
+        self.month_view.connect_create(move |start, end, all_day| {
+            if let Some(this) = weak.upgrade() {
+                this.create(start, end, all_day);
+            }
+        });
+        let weak = Rc::downgrade(this);
         self.banner.connect_button_clicked(move |_| {
             let Some(this) = weak.upgrade() else { return };
             let approve = this.problems.borrow().iter().find(|p| p.approve.is_some()).cloned();
@@ -293,15 +420,31 @@ impl Window {
         WRITES.with(Cell::get) > 0
     }
 
+    /// The visible date range `[from, to)` of the active view.
+    fn visible_range(&self) -> (NaiveDate, NaiveDate) {
+        match self.mode.get() {
+            ViewMode::Week => {
+                let first = self.first.get();
+                (first, first + Duration::days(7))
+            }
+            ViewMode::Month => {
+                let anchor = self.anchor.get();
+                let (grid_start, weeks) =
+                    month::grid_bounds(anchor.year(), anchor.month(), self.service.config.week_starts_sunday());
+                (grid_start, grid_start + Duration::days((weeks * 7) as i64))
+            }
+        }
+    }
+
     /// The first shown event with this title.
     pub(crate) fn item_named(&self, summary: &str) -> Option<Item> {
-        let first = self.first.get();
-        self.items(first, first + Duration::days(7)).into_iter().find(|item| item.occurrence.summary == summary)
+        let (from, to) = self.visible_range();
+        self.items(from, to).into_iter().find(|item| item.occurrence.summary == summary)
     }
 
     pub(crate) fn shown_count(&self) -> usize {
-        let first = self.first.get();
-        self.items(first, first + Duration::days(7)).len()
+        let (from, to) = self.visible_range();
+        self.items(from, to).len()
     }
 
     fn week_start(&self, date: NaiveDate) -> NaiveDate {
@@ -313,7 +456,42 @@ impl Window {
         date - Duration::days(i64::from(offset))
     }
 
+    fn set_view(&self, mode: ViewMode) {
+        if self.mode.get() == mode {
+            return;
+        }
+        self.mode.set(mode);
+        self.stack.set_visible_child_name(mode.as_str());
+        match mode {
+            ViewMode::Week => {
+                self.previous_btn.set_tooltip_text(Some("Previous Week (←)"));
+                self.next_btn.set_tooltip_text(Some("Next Week (→)"));
+            }
+            ViewMode::Month => {
+                self.previous_btn.set_tooltip_text(Some("Previous Month (←)"));
+                self.next_btn.set_tooltip_text(Some("Next Month (→)"));
+            }
+        }
+        self.render();
+        self.ensure_covered();
+    }
+
+    fn ensure_covered(&self) {
+        let (cover_from, cover_to) = match self.mode.get() {
+            ViewMode::Week => {
+                let first = self.first.get();
+                (first - Duration::days(7), first + Duration::days(14))
+            }
+            ViewMode::Month => self.visible_range(),
+        };
+        let (from, to) = (utc(self.service.local, cover_from), utc(self.service.local, cover_to));
+        if !self.service.covers(from, to) {
+            self.refresh_now(self.anchor.get());
+        }
+    }
+
     fn go_to(&self, date: NaiveDate) {
+        self.anchor.set(date);
         self.first.set(self.week_start(date));
         self.month_quiet.set(true);
         if let Ok(day) = glib::DateTime::from_local(date.year(), date.month() as i32, date.day() as i32, 12, 0, 0.0) {
@@ -321,11 +499,7 @@ impl Window {
         }
         self.month_quiet.set(false);
         self.render();
-        let from = self.first.get() - Duration::days(7);
-        let (from, to) = (utc(self.service.local, from), utc(self.service.local, from + Duration::days(21)));
-        if !self.service.covers(from, to) {
-            self.refresh_now(self.first.get());
-        }
+        self.ensure_covered();
     }
 
     fn toast(&self, message: &str) {
@@ -398,23 +572,37 @@ impl Window {
     }
 
     fn render(&self) {
-        let first = self.first.get();
-        let last = first + Duration::days(6);
-        self.week.show(first, self.items(first, first + Duration::days(7)));
-        let heading = if first.month() == last.month() {
-            first.format("%B %Y").to_string()
-        } else if first.year() == last.year() {
-            format!("{} – {}", first.format("%b"), last.format("%b %Y"))
-        } else {
-            format!("{} – {}", first.format("%b %Y"), last.format("%b %Y"))
-        };
-        self.title.set_title(&heading);
-        self.title.set_subtitle(&format!(
-            "Week {} · {} – {}",
-            first.iso_week().week(),
-            first.format("%-d %b"),
-            last.format("%-d %b")
-        ));
+        match self.mode.get() {
+            ViewMode::Week => {
+                let first = self.first.get();
+                let last = first + Duration::days(6);
+                self.week.show(first, self.items(first, first + Duration::days(7)));
+                let heading = if first.month() == last.month() {
+                    first.format("%B %Y").to_string()
+                } else if first.year() == last.year() {
+                    format!("{} – {}", first.format("%b"), last.format("%b %Y"))
+                } else {
+                    format!("{} – {}", first.format("%b %Y"), last.format("%b %Y"))
+                };
+                self.title.set_title(&heading);
+                self.title.set_subtitle(&format!(
+                    "Week {} · {} – {}",
+                    first.iso_week().week(),
+                    first.format("%-d %b"),
+                    last.format("%-d %b")
+                ));
+            }
+            ViewMode::Month => {
+                let anchor = self.anchor.get();
+                let (grid_start, weeks) =
+                    month::grid_bounds(anchor.year(), anchor.month(), self.service.config.week_starts_sunday());
+                let grid_end = grid_start + Duration::days((weeks * 7) as i64);
+                self.month_view.show(grid_start, (anchor.year(), anchor.month()), weeks, self.items(grid_start, grid_end));
+                let first_of_month = NaiveDate::from_ymd_opt(anchor.year(), anchor.month(), 1).unwrap_or(anchor);
+                self.title.set_title(&first_of_month.format("%B %Y").to_string());
+                self.title.set_subtitle("");
+            }
+        }
         self.mark_month();
     }
 
@@ -1001,7 +1189,7 @@ pub fn install_result_actions(this: &Rc<Window>) {
         if !message.is_empty() {
             this.toast(&message);
         }
-        this.refresh_now(this.first.get());
+        this.refresh_now(this.anchor.get());
     });
     this.window.add_action(&decided);
 
@@ -1020,7 +1208,7 @@ pub fn install_result_actions(this: &Rc<Window>) {
     signed_in.connect_activate(move |_, value| {
         let (Some(this), Some(value)) = (weak.upgrade(), value) else { return };
         this.toast(&value.get::<String>().unwrap_or_default());
-        this.refresh_now(this.first.get());
+        this.refresh_now(this.anchor.get());
     });
     this.window.add_action(&signed_in);
 

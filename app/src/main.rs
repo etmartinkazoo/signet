@@ -1,6 +1,7 @@
 //! Signet: a calendar for Omarchy that shares its accounts with Sealwax.
 
 mod editor;
+mod month;
 mod runtime;
 mod selftest;
 mod theme;

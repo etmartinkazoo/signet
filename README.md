@@ -6,8 +6,8 @@ A signet is the ring you press into sealing wax.
 
 ## What it does
 
-- **Week view:** seven days of hours, all-day and multi-day events in a strip above them, overlapping events side by side, and a line at the current time. A month calendar in the sidebar marks the days that have events. Click a day there to go to its week.
-- **Add:** double-click an empty slot, drag down over the hours, double-click the all-day strip, or press **N**.
+- **Week and month views:** a seven-day week view of hours, all-day and multi-day events in a strip above them, overlapping events side by side, and a line at the current time, plus a full-grid month view with spanning multi-day bars and day-overflow popovers. Switch with the **Week | Month** toggle or **W**/**M** (**1**/**2**). A month calendar in the sidebar marks the days that have events; click a day there to go to its week or month.
+- **Add:** double-click an empty slot or day, drag over hours (week view) or across days (month view), double-click the all-day strip, or press **N**.
 - **Change:** click an event to edit its title, place, times, all-day status, calendar and notes.
 - **Invitees:** add people by email address. Each invitee shows their answer (going, maybe, not going, hasn't answered), and you're added as organizer. Invitations are sent by your calendar server. iCloud, Fastmail, Google and Nextcloud send them. A server without scheduling (or the local calendar) only records who's invited. On an invitation from someone else, the invitee list is the organizer's to change.
 - **Video calls:** a link field with a **Join** button. Signet writes the standard `CONFERENCE` property, plus `URL` for Apple Calendar. It reads Google Meet's own property, and Zoom, Meet, Teams, Jitsi, Webex and Whereby links found in an event's location or notes.
@@ -91,7 +91,8 @@ A mistake in the file is shown when Signet starts, and the defaults are used.
 
 | Key | Action |
 | --- | --- |
-| **←** / **→** (or **H**/**L**, **K**/**J**, Page Up/Down) | Previous / next week |
+| **←** / **→** (or **H**/**L**, **K**/**J**, Page Up/Down) | Previous / next week or month |
+| **W** / **1**, **M** / **2** | Week / month view |
 | **T** or Home | Today |
 | **N**, Ctrl+N | New event |
 | **R**, F5, Ctrl+R | Refresh |
@@ -139,7 +140,7 @@ Debug builds use the app-id `io.brem.Signet.Devel`, so they run beside an instal
 ## Layout and tests
 
 - `core/`: no GTK. `ics` (an iCalendar parser and writer that round-trips), `event` (times in every iCalendar form, recurrence, and edits to a series or one occurrence), `caldav`, `accounts` (Sealwax's file and keyring), `store` (SQLite) and `service` (refreshing and writing).
-- `app/`: the window, the week view (drawn with cairo), the editor, and the Omarchy theme.
+- `app/`: the window, the week and month views (drawn with cairo), the editor, and the Omarchy theme.
 
 `cargo test --workspace` runs the unit tests. Two more checks need a server:
 

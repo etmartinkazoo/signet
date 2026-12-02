@@ -202,5 +202,16 @@ async fn script(window: &Window, dir: &std::path::Path, report: &mut Vec<String>
     settle(window).await?;
     shot(window, dir, "09-next-week").await;
     report.push(format!("next week shows {} events", window.shown_count()));
+
+    // Month view.
+    WidgetExt::activate_action(&window.window, "win.view", Some(&"month".to_variant())).map_err(|e| e.to_string())?;
+    settle(window).await?;
+    shot(window, dir, "10-month").await;
+    report.push(format!("month shows {} events", window.shown_count()));
+    WidgetExt::activate_action(&window.window, "win.next", None).map_err(|e| e.to_string())?;
+    settle(window).await?;
+    shot(window, dir, "11-next-month").await;
+    report.push(format!("next month shows {} events", window.shown_count()));
+    WidgetExt::activate_action(&window.window, "win.view", Some(&"week".to_variant())).map_err(|e| e.to_string())?;
     Ok(())
 }

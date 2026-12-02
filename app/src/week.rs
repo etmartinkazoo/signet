@@ -28,15 +28,15 @@ pub struct Item {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Rect {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
+pub(crate) struct Rect {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
 }
 
 impl Rect {
-    fn contains(&self, x: f64, y: f64) -> bool {
+    pub(crate) fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
     }
 }
@@ -361,20 +361,20 @@ fn all_day_rows(items: &[Item], first: NaiveDate, _local: Tz) -> Vec<(usize, usi
         .collect()
 }
 
-fn set(cr: &cairo::Context, (r, g, b): Rgb, alpha: f64) {
+pub(crate) fn set(cr: &cairo::Context, (r, g, b): Rgb, alpha: f64) {
     cr.set_source_rgba(r, g, b, alpha);
 }
 
-fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
+pub(crate) fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t)
 }
 
-fn readable_on(color: Rgb) -> Rgb {
+pub(crate) fn readable_on(color: Rgb) -> Rgb {
     let luminance = 0.2126 * color.0 + 0.7152 * color.1 + 0.0722 * color.2;
     if luminance > 0.55 { (0.08, 0.08, 0.08) } else { (1.0, 1.0, 1.0) }
 }
 
-fn rounded(cr: &cairo::Context, rect: Rect, radius: f64) {
+pub(crate) fn rounded(cr: &cairo::Context, rect: Rect, radius: f64) {
     let r = radius.min(rect.h / 2.0).min(rect.w / 2.0);
     let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
     cr.new_sub_path();
@@ -386,7 +386,7 @@ fn rounded(cr: &cairo::Context, rect: Rect, radius: f64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn text(area: &gtk::DrawingArea, cr: &cairo::Context, markup: &str, x: f64, y: f64, width: f64, height: Option<f64>, color: Rgb, alpha: f64) {
+pub(crate) fn text(area: &gtk::DrawingArea, cr: &cairo::Context, markup: &str, x: f64, y: f64, width: f64, height: Option<f64>, color: Rgb, alpha: f64) {
     let layout = area.create_pango_layout(None);
     layout.set_markup(markup);
     layout.set_width((width.max(1.0) * f64::from(pango::SCALE)) as i32);
@@ -404,7 +404,7 @@ fn text(area: &gtk::DrawingArea, cr: &cairo::Context, markup: &str, x: f64, y: f
     pangocairo::functions::show_layout(cr, &layout);
 }
 
-fn small(text: &str) -> String {
+pub(crate) fn small(text: &str) -> String {
     format!("<span size='small'>{}</span>", glib::markup_escape_text(text))
 }
 
